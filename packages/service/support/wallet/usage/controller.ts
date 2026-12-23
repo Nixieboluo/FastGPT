@@ -773,6 +773,7 @@ export const createEvaluationUsage = async ({
   appName,
   appId,
   evaluationId,
+  evalModelId,
   evaluationName,
   tx
 }: {
@@ -781,6 +782,7 @@ export const createEvaluationUsage = async ({
   appName: string;
   appId: string;
   evaluationId: string;
+  evalModelId: string;
   evaluationName: string;
   tx: DbSession;
 }) => {
@@ -816,6 +818,7 @@ export const createEvaluationUsage = async ({
         teamId,
         usageId,
         itemType: UsageItemTypeEnum.evaluation_answerAccuracy,
+        modelId: evalModelId,
         name: i18nT('account_usage:answer_accuracy'),
         amount: 0
       }
