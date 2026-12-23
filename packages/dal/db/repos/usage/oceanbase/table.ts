@@ -2,15 +2,8 @@ export const UsageTableName = 'usages';
 
 export type UsageOceanBaseRow = {
   _id: string;
-  usage_category: string | null;
-  usage_scene: string | null;
-  source_channel: string | null;
-  related_object_type: string | null;
-  related_object_id: string | null;
-  related_object_name: string | null;
-  total_tokens: number | null;
-  team_id: string | null;
-  tmb_id: string | null;
+  team_id: string;
+  tmb_id: string;
   source: string | null;
   app_name: string | null;
   total_points: string | number | null;
@@ -37,8 +30,8 @@ export type UsageDatabase = {
  */
 export const USAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usages\` (
   \`_id\` VARCHAR(24) NOT NULL,
-  \`team_id\` VARCHAR(24) NULL,
-  \`tmb_id\` VARCHAR(24) NULL,
+  \`team_id\` VARCHAR(24) NOT NULL,
+  \`tmb_id\` VARCHAR(24) NOT NULL,
   \`source\` VARCHAR(64) NULL,
   \`app_name\` MEDIUMTEXT NULL,
   \`total_points\` DOUBLE NULL,
@@ -51,13 +44,6 @@ export const USAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usages\` (
   \`list_json\` JSON NULL,
   \`version\` INT NOT NULL DEFAULT 0,
   \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
-  \`usage_category\` VARCHAR(32) NULL,
-  \`usage_scene\` VARCHAR(32) NULL,
-  \`source_channel\` VARCHAR(64) NULL,
-  \`related_object_type\` VARCHAR(24) NULL,
-  \`related_object_id\` MEDIUMTEXT NULL,
-  \`related_object_name\` MEDIUMTEXT NULL,
-  \`total_tokens\` DOUBLE NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usages_team_tmb_src_time\` (\`team_id\`, \`tmb_id\`, \`source\`, \`time\`, \`_id\`),
   KEY \`fg_usages_team_time_id\` (\`team_id\`, \`time\`, \`_id\`),
