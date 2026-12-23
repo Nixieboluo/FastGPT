@@ -254,6 +254,8 @@ export const chargeLabels = {
   chatTitle: i18nT('account_usage:charge_chatTitle')
 } satisfies Record<keyof typeof UsageItemTypeEnum, string>;
 
+export const usageTimeFormat = 'YYYY/MM/DD HH:mm:ss';
+
 export const formatUsageType = (
   {
     usageCategory,
