@@ -3,9 +3,11 @@ export const UsageTableName = 'usages';
 export type UsageOceanBaseRow = {
   _id: string;
   usage_category: string | null;
-  usage_subcategory: string | null;
+  usage_scene: string | null;
   source_channel: string | null;
-  evaluation_id: string | null;
+  related_object_type: string | null;
+  related_object_id: string | null;
+  related_object_name: string | null;
   total_tokens: number | null;
   team_id: string | null;
   tmb_id: string | null;
@@ -50,9 +52,11 @@ export const USAGE_OCEANBASE_DDL = `CREATE TABLE IF NOT EXISTS \`usages\` (
   \`version\` INT NOT NULL DEFAULT 0,
   \`explicit_null_mask\` BIGINT NOT NULL DEFAULT 0,
   \`usage_category\` VARCHAR(32) NULL,
-  \`usage_subcategory\` VARCHAR(32) NULL,
+  \`usage_scene\` VARCHAR(32) NULL,
   \`source_channel\` VARCHAR(64) NULL,
-  \`evaluation_id\` VARCHAR(24) NULL,
+  \`related_object_type\` VARCHAR(24) NULL,
+  \`related_object_id\` MEDIUMTEXT NULL,
+  \`related_object_name\` MEDIUMTEXT NULL,
   \`total_tokens\` DOUBLE NULL,
   PRIMARY KEY (\`_id\`),
   KEY \`fg_usages_team_tmb_src_time\` (\`team_id\`, \`tmb_id\`, \`source\`, \`time\`, \`_id\`),

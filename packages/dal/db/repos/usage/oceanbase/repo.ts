@@ -24,6 +24,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlCaseInsensitiveContains,
+  sqlBinaryEq,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
@@ -89,7 +90,7 @@ type ParsedTimezoneMode =
   | { kind: 'iana'; timezone: string };
 
 /** 领域视图显式投影列（排除未消费的 `created_at`、`training_collection_id`、`version`、`explicit_null_mask`）。 */
-const USAGE_DOMAIN_SELECT_COLUMNS = [
+const USAGE_HEADER_COLUMNS = [
   '_id',
   'team_id',
   'tmb_id',
@@ -101,12 +102,14 @@ const USAGE_DOMAIN_SELECT_COLUMNS = [
   'skill_id',
   'dataset_id',
   'usage_category',
-  'usage_subcategory',
+  'usage_scene',
   'total_tokens',
   'source_channel',
-  'evaluation_id',
-  'list_json'
+  'related_object_type',
+  'related_object_id',
+  'related_object_name'
 ] as const;
+const USAGE_DOMAIN_SELECT_COLUMNS = [...USAGE_HEADER_COLUMNS, 'list_json'] as const;
 
 type UsageDomainSelectedRow = Pick<UsageOceanBaseRow, (typeof USAGE_DOMAIN_SELECT_COLUMNS)[number]>;
 
@@ -121,7 +124,11 @@ const splitTeamFilterByTmbBudget = (
   const overheadParams =
     4 + // team_id, time>=, time<=, 可选 cursor
     (filter.categoryFilter
-      ? 1 + filter.categoryFilter.subcategories.length + filter.categoryFilter.legacySources.length
+      ? 3 +
+        (filter.categoryFilter.excludedNames?.length ?? 0) +
+        (filter.categoryFilter.legacyNames?.length ?? 0) +
+        filter.categoryFilter.scenes.length +
+        filter.categoryFilter.legacySources.length
       : 0) +
     (filter.sources?.length ?? 0) +
     (filter.appNameKeyword !== undefined ? 1 : 0) +
@@ -256,12 +263,14 @@ export class OceanBaseUsageRepository
   private mapDomainRow(row: UsageDomainSelectedRow) {
     return {
       _id: row._id,
-      evaluationId: row.evaluation_id,
+      relatedObjectType: row.related_object_type,
+      relatedObjectId: row.related_object_id,
+      relatedObjectName: row.related_object_name,
       sourceChannel: row.source_channel,
       teamId: row.team_id,
       tmbId: row.tmb_id,
       usageCategory: row.usage_category,
-      usageSubcategory: row.usage_subcategory,
+      usageScene: row.usage_scene,
       totalTokens: row.total_tokens,
       source: row.source,
       appName: row.app_name,
@@ -356,18 +365,46 @@ export class OceanBaseUsageRepository
     }
 
     if (filter.categoryFilter) {
-      const { category, subcategories, legacySources } = filter.categoryFilter;
+      const {
+        category,
+        scenes,
+        sourceChannel,
+        legacySources,
+        legacyNames = [],
+        excludedNames = []
+      } = filter.categoryFilter;
       q = q.where((eb) => {
         const current = eb.and([
-          eb('usage_category', '=', category),
-          ...(subcategories.length ? [eb('usage_subcategory', 'in', subcategories)] : [])
+          category ? eb('usage_category', '=', category) : eb('usage_category', 'is not', null),
+          ...(sourceChannel ? [eb('source_channel', '=', sourceChannel)] : []),
+          ...(scenes.length ? [eb('usage_scene', 'in', scenes)] : [])
         ]);
-        return legacySources.length
-          ? eb.or([
-              current,
-              eb.and([eb('usage_category', 'is', null), eb('source', 'in', legacySources)])
+        const choices = [current];
+        if (legacyNames.length)
+          choices.push(
+            eb.and([
+              eb('usage_category', 'is', null),
+              eb('app_id', 'is', null),
+              eb('skill_id', 'is', null),
+              eb.or(legacyNames.map((name) => sqlBinaryEq('app_name', name)))
             ])
-          : current;
+          );
+        if (legacySources.length) {
+          const conditions = [eb('usage_category', 'is', null), eb('source', 'in', legacySources)];
+          if (excludedNames.length)
+            conditions.push(
+              eb.or([
+                eb('app_id', 'is not', null),
+                eb('skill_id', 'is not', null),
+                eb('app_name', 'is', null),
+                eb.not(eb.or(excludedNames.map((name) => sqlBinaryEq('app_name', name))))
+              ])
+            );
+          if (category && legacySources.includes('fastgpt'))
+            conditions.push(eb.or([eb('source', '!=', 'fastgpt'), eb('app_id', 'is not', null)]));
+          choices.push(eb.and(conditions));
+        }
+        return eb.or(choices);
       });
     }
     if (filter.sources !== undefined) {
@@ -550,12 +587,14 @@ export class OceanBaseUsageRepository
       tmb_id: parsed.tmbId ?? null,
       source: parsed.source ?? null,
       app_name: sqlOceanBaseUtf8Bin(parsed.appName),
-      total_points: parsed.totalPoints,
+      total_points: parsed.totalPoints ?? null,
       usage_category: parsed.usageCategory ?? null,
-      usage_subcategory: parsed.usageSubcategory ?? null,
+      usage_scene: parsed.usageScene ?? null,
       source_channel: parsed.sourceChannel ?? null,
       total_tokens: parsed.totalTokens ?? null,
-      evaluation_id: parsed.evaluationId ?? null,
+      related_object_type: parsed.relatedObjectType ?? null,
+      related_object_id: parsed.relatedObjectId ?? null,
+      related_object_name: parsed.relatedObjectName ?? null,
       time: parsed.time,
       created_at: parsed.time,
       app_id: parsed.appId ?? null,
@@ -736,6 +775,20 @@ export class OceanBaseUsageRepository
     }));
   }
 
+  async hasPlatformTitle({ usageId, tx, useReadReplica }: { usageId: string } & DbReadOptions) {
+    const id = this.tryNormalizeId(usageId);
+    if (!id) return false;
+    return !!(await this.readDb({ tx, useReadReplica })
+      .selectFrom(UsageTableName)
+      .select('_id')
+      .where('_id', '=', id)
+      .where('team_id', 'is', null)
+      .where('usage_category', '=', 'platform')
+      .where('usage_scene', '=', 'chatTitle')
+      .where(notExpiredUsagePredicate())
+      .executeTakeFirst());
+  }
+
   async findTeamUsage({
     teamId,
     usageId,
@@ -764,11 +817,13 @@ export class OceanBaseUsageRepository
     categoryFilter,
     sources,
     projectName,
+    summaryOnly,
     offset,
     limit,
     tx,
     useReadReplica
   }: UsageTeamQueryFilter & {
+    summaryOnly?: boolean;
     offset?: number;
     limit?: number;
   } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
@@ -796,7 +851,8 @@ export class OceanBaseUsageRepository
     const fetchMergedPageRows = async (): Promise<UsageDomainSelectedRow[]> => {
       if (filterChunks.length === 1) {
         return this.applyTeamWhere(executor.selectFrom(UsageTableName), filterChunks[0]!)
-          .select(USAGE_DOMAIN_SELECT_COLUMNS)
+          .select(USAGE_HEADER_COLUMNS)
+          .select(summaryOnly ? sql<null>`NULL`.as('list_json') : 'list_json')
           .orderBy('_id', 'desc')
           .limit(safeLimit)
           .offset(safeOffset)
@@ -821,7 +877,8 @@ export class OceanBaseUsageRepository
           state.filter,
           state.cursor
         )
-          .select(USAGE_DOMAIN_SELECT_COLUMNS)
+          .select(USAGE_HEADER_COLUMNS)
+          .select(summaryOnly ? sql<null>`NULL`.as('list_json') : 'list_json')
           .orderBy('_id', 'desc')
           .limit(batchSize)
           .execute();
@@ -950,7 +1007,14 @@ export class OceanBaseUsageRepository
           'total_points',
           'total_tokens',
           'usage_category',
-          'usage_subcategory'
+          'usage_scene',
+          'source_channel',
+          'related_object_type',
+          'related_object_name',
+          'related_object_id',
+          'app_id',
+          'dataset_id',
+          'skill_id'
         ])
         .orderBy('_id', 'desc')
         .limit(safeLimit + 1)
@@ -977,7 +1041,14 @@ export class OceanBaseUsageRepository
         _id: row._id,
         tmbId: row.tmb_id,
         usageCategory: row.usage_category,
-        usageSubcategory: row.usage_subcategory,
+        usageScene: row.usage_scene,
+        sourceChannel: row.source_channel,
+        relatedObjectType: row.related_object_type,
+        relatedObjectId: row.related_object_id,
+        relatedObjectName: row.related_object_name,
+        appId: row.app_id,
+        skillId: row.skill_id,
+        datasetId: row.dataset_id,
         totalTokens: row.total_tokens,
         source: row.source,
         appName: row.app_name,

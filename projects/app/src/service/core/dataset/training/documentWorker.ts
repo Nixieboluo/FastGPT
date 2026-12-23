@@ -1576,8 +1576,7 @@ async function processIndexes(context: DocumentTrainingContext) {
           teamId,
           tmbId: String(item.tmbId),
           model,
-          usageId,
-          synonymRebuild: diffSynonym
+          usageId
         });
         const commit = async (
           write: (tx: DbSession) => Promise<void>,

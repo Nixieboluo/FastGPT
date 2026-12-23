@@ -97,45 +97,46 @@ export enum UsageItemTypeEnum {
   training_imageIndex = 4,
   training_paragraph = 5,
   training_imageParse = 6,
-
   evaluation_generateAnswer = 7,
   evaluation_answerAccuracy = 8,
   chat = 9,
   agentCall = 10,
-  classifyQuestion = 11,
-  extract = 12,
-  questionGuide = 13,
-  contextCompress = 14,
-  toolResponseCompress = 15,
-  fileCompress = 16,
-  embedding = 17,
-  rerank = 18,
-  queryExtension = 19,
-  queryExtensionEmbedding = 20,
+  contextCompress = 11,
+  toolResponseCompress = 12,
+  classifyQuestion = 13,
+  extract = 14,
+  datasetSearch = 15,
+  embedding = 16,
+  rerank = 17,
+  queryExtension = 18,
+  queryExtensionEmbedding = 19,
+  chunkSelection = 20,
   imageCaption = 21,
-  chunkSelection = 22,
-  toolFee = 23,
-  toolModel = 24,
-  pdfParse = 25,
-  agentHelper = 26,
-  optimizePrompt = 27,
-  codeCopilot = 28,
-  workflowBuilder = 29,
-  synonymRebuild = 30,
-  tts = 31,
-  stt = 32,
-  chatTitle = 33
+  toolCall = 22,
+  appCall = 23,
+  questionGuide = 24,
+  workflowSummary = 25,
+  pdfParse = 26,
+  tts = 27,
+  stt = 28,
+  chatTitle = 29
 }
 
-/** 分类字典同时约束写入、筛选和二级联动。 */
-export const usageSubcategories = {
-  appRun: ['online', 'api', 'share', 'cronJob', 'mcp', 'publish'],
-  buildAssist: ['agentV2', 'workflow', 'skill'],
-  debug: ['appChat', 'node', 'skill', 'appTool', 'systemTool', 'httpTool', 'mcpTool'],
+/** 类别与业务场景的唯一映射，写入和筛选共用。 */
+export const usageScenes = {
+  appRun: ['appUsage'],
+  buildAssist: [
+    'promptOptimization',
+    'codeCopilot',
+    'agentHelper',
+    'workflowBuilder',
+    'skillGenerate'
+  ],
+  debug: ['app', 'node', 'skill', 'tool'],
   evaluation: ['evaluation'],
-  dataset: ['searchTest', 'training', 'preview', 'rebuild'],
-  tts: [],
-  stt: [],
+  dataset: ['searchTest', 'training', 'indexBuild', 'fileParse'],
+  tts: ['tts'],
+  stt: ['stt'],
   platform: ['chatTitle']
 } as const;
 export const teamUsageCategories = [
@@ -147,26 +148,37 @@ export const teamUsageCategories = [
   'tts',
   'stt'
 ] as const;
-export const teamUsageSubcategories = teamUsageCategories.flatMap((category) => [
-  ...usageSubcategories[category]
+export const teamUsageScenes = teamUsageCategories.flatMap((category) => [
+  ...usageScenes[category]
 ]);
-export type UsageCategory = keyof typeof usageSubcategories;
-export type UsageSubcategory = (typeof usageSubcategories)[UsageCategory][number];
+export type UsageCategory = keyof typeof usageScenes;
+export type UsageScene = (typeof usageScenes)[UsageCategory][number];
 
 export const runChannels = {
-  fastgpt: 'online',
+  fastgpt: 'web',
   api: 'api',
   shareLink: 'share',
   share: 'share',
   cronJob: 'cronJob',
   mcp: 'mcp',
-  mcp_publish: 'mcp',
-  wechat: 'publish',
-  wecom: 'publish',
-  feishu: 'publish',
-  dingtalk: 'publish',
-  official_account: 'publish'
-} as const satisfies Partial<Record<UsageSourceEnum, UsageSubcategory>>;
+  mcp_publish: 'mcp_publish',
+  wechat: 'wechat',
+  wecom: 'wecom',
+  feishu: 'feishu',
+  dingtalk: 'dingtalk',
+  official_account: 'official_account',
+  plugin: 'plugin'
+} as const satisfies Partial<Record<UsageSourceEnum, string>>;
+
+export const usageChannels = ['internal', ...new Set(Object.values(runChannels))] as const;
+export const usageObjectTypes = [
+  'app',
+  'skill',
+  'dataset',
+  'tool',
+  'evaluation',
+  'platform'
+] as const;
 
 export const usageLabels = {
   appRun: i18nT('account_usage:category_appRun'),
@@ -177,43 +189,86 @@ export const usageLabels = {
   tts: i18nT('account_usage:category_tts'),
   stt: i18nT('account_usage:category_stt'),
   platform: i18nT('account_usage:category_platform'),
-  online: i18nT('account_usage:category_online'),
-  api: i18nT('account_usage:category_api'),
-  share: i18nT('account_usage:category_share'),
-  cronJob: i18nT('account_usage:category_cronJob'),
-  mcp: i18nT('account_usage:category_mcp'),
-  publish: i18nT('account_usage:category_publish'),
-  agentV2: i18nT('account_usage:category_agentV2'),
-  workflow: i18nT('account_usage:category_workflow'),
-  skill: i18nT('account_usage:category_skill'),
-  appChat: i18nT('account_usage:category_appChat'),
+  appUsage: i18nT('account_usage:category_appUsage'),
+  promptOptimization: i18nT('account_usage:category_promptOptimization'),
+  codeCopilot: i18nT('account_usage:category_codeCopilot'),
+  agentHelper: i18nT('account_usage:category_agentHelper'),
+  workflowBuilder: i18nT('account_usage:category_workflowBuilder'),
+  skillGenerate: i18nT('account_usage:category_skillGenerate'),
+  app: i18nT('account_usage:category_app'),
   node: i18nT('account_usage:category_node'),
-  appTool: i18nT('account_usage:category_appTool'),
-  systemTool: i18nT('account_usage:category_systemTool'),
-  httpTool: i18nT('account_usage:category_httpTool'),
-  mcpTool: i18nT('account_usage:category_mcpTool'),
+  skill: i18nT('account_usage:category_skill'),
+  tool: i18nT('account_usage:category_tool'),
   searchTest: i18nT('account_usage:category_searchTest'),
   training: i18nT('account_usage:category_training'),
-  preview: i18nT('account_usage:category_preview'),
-  rebuild: i18nT('account_usage:category_rebuild'),
+  indexBuild: i18nT('account_usage:category_indexBuild'),
+  fileParse: i18nT('account_usage:category_fileParse'),
   chatTitle: i18nT('account_usage:category_chatTitle')
-} satisfies Record<UsageCategory | UsageSubcategory, string>;
+} satisfies Record<UsageCategory | UsageScene, string>;
 
-export const formatUsageSource = (
+export const channelLabels = {
+  internal: i18nT('account_usage:channel_internal'),
+  web: i18nT('account_usage:channel_web'),
+  api: UsageSourceMap.api.label,
+  share: UsageSourceMap.share.label,
+  cronJob: UsageSourceMap.cronJob.label,
+  mcp: UsageSourceMap.mcp.label,
+  mcp_publish: UsageSourceMap.mcp_publish.label,
+  wechat: UsageSourceMap.wechat.label,
+  wecom: UsageSourceMap.wecom.label,
+  feishu: UsageSourceMap.feishu.label,
+  dingtalk: UsageSourceMap.dingtalk.label,
+  official_account: UsageSourceMap.official_account.label,
+  plugin: UsageSourceMap.plugin.label
+} satisfies Record<(typeof usageChannels)[number], string>;
+
+export const chargeLabels = {
+  training_vector: i18nT('account_usage:charge_training_vector'),
+  training_qa: i18nT('account_usage:charge_training_qa'),
+  training_autoIndex: i18nT('account_usage:charge_training_autoIndex'),
+  training_imageIndex: i18nT('account_usage:charge_training_imageIndex'),
+  training_paragraph: i18nT('account_usage:charge_training_paragraph'),
+  training_imageParse: i18nT('account_usage:charge_training_imageParse'),
+  evaluation_generateAnswer: i18nT('account_usage:charge_evaluation_generateAnswer'),
+  evaluation_answerAccuracy: i18nT('account_usage:charge_evaluation_answerAccuracy'),
+  chat: i18nT('account_usage:charge_chat'),
+  agentCall: i18nT('account_usage:charge_agentCall'),
+  contextCompress: i18nT('account_usage:charge_contextCompress'),
+  toolResponseCompress: i18nT('account_usage:charge_toolResponseCompress'),
+  classifyQuestion: i18nT('account_usage:charge_classifyQuestion'),
+  extract: i18nT('account_usage:charge_extract'),
+  datasetSearch: i18nT('account_usage:charge_datasetSearch'),
+  embedding: i18nT('account_usage:charge_embedding'),
+  rerank: i18nT('account_usage:charge_rerank'),
+  queryExtension: i18nT('account_usage:charge_queryExtension'),
+  queryExtensionEmbedding: i18nT('account_usage:charge_queryExtensionEmbedding'),
+  chunkSelection: i18nT('account_usage:charge_chunkSelection'),
+  imageCaption: i18nT('account_usage:charge_imageCaption'),
+  toolCall: i18nT('account_usage:charge_toolCall'),
+  appCall: i18nT('account_usage:charge_appCall'),
+  questionGuide: i18nT('account_usage:charge_questionGuide'),
+  workflowSummary: i18nT('account_usage:charge_workflowSummary'),
+  pdfParse: i18nT('account_usage:charge_pdfParse'),
+  tts: i18nT('account_usage:charge_tts'),
+  stt: i18nT('account_usage:charge_stt'),
+  chatTitle: i18nT('account_usage:charge_chatTitle')
+} satisfies Record<keyof typeof UsageItemTypeEnum, string>;
+
+export const formatUsageType = (
   {
     usageCategory,
-    usageSubcategory,
+    usageScene,
     source
   }: {
     usageCategory?: UsageCategory;
-    usageSubcategory?: UsageSubcategory;
+    usageScene?: UsageScene;
     source: string;
   },
   translate: (key: string) => string
 ) => {
   if (!usageCategory) return translate(getUsageSourceLabel(source));
   const label = translate(usageLabels[usageCategory]);
-  return usageSubcategory && usageSubcategory !== usageCategory
-    ? [label, translate(usageLabels[usageSubcategory])].join(' / ')
+  return usageScene && usageScene !== usageCategory
+    ? [label, translate(usageLabels[usageScene])].join(' / ')
     : label;
 };
