@@ -140,6 +140,7 @@ export class S3DatasetSource extends S3PrivateBucket {
     const filename = source.metadata.filename || '';
     const { fileParsedPrefix } = getFileS3Key.s3Key(fileId);
     const { rawText } = await readFileContentBySource({
+      datasetId,
       caller: 'dataset',
       teamId,
       tmbId,

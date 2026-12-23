@@ -110,7 +110,12 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
       indexes: manualIndexes || [],
-      recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: vectorModel }),
+      recordUsage: createVectorUsageRecorder({
+        datasetId: String(collection.datasetId),
+        teamId,
+        tmbId,
+        model: vectorModel
+      }),
       model: vectorModel,
       indexSize: collection.indexSize,
       indexPrefix: indexPrefixTitle ? `# ${name}` : undefined
@@ -123,7 +128,12 @@ async function handler(req: ApiRequestProps): Promise<UpdateDatasetDataResponse>
       ...(normalized.imageUploadKeys.length > 0 && { imageUploadKeys: normalized.imageUploadKeys }),
       imageId: datasetData.imageId,
       imageIndex: !!collection.imageIndex,
-      recordUsage: createVectorUsageRecorder({ teamId, tmbId, model: vectorModel }),
+      recordUsage: createVectorUsageRecorder({
+        datasetId: String(collection.datasetId),
+        teamId,
+        tmbId,
+        model: vectorModel
+      }),
       model: vectorModel,
       indexSize: collection.indexSize,
       indexPrefix: indexPrefixTitle ? `# ${name}` : undefined
