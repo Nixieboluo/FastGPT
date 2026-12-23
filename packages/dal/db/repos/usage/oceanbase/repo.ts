@@ -776,9 +776,10 @@ export class OceanBaseUsageRepository
   }
 
   async hasPlatformTitle({ usageId, tx, useReadReplica }: { usageId: string } & DbReadOptions) {
+    const opts = this.readDb({ tx, useReadReplica });
     const id = this.tryNormalizeId(usageId);
     if (!id) return false;
-    return !!(await this.readDb({ tx, useReadReplica })
+    return !!(await opts
       .selectFrom(UsageTableName)
       .select('_id')
       .where('_id', '=', id)
