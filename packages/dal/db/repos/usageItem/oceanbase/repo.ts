@@ -1,3 +1,4 @@
+import { MULTIPLE_USAGE_MODELS } from '@fastgpt/global/support/wallet/usage/constants';
 import { sql, type InsertObject, type Kysely, type RawBuilder, type SqlBool } from 'kysely';
 import type z from 'zod';
 import {
@@ -18,7 +19,7 @@ import {
 import type { DbRuntime } from '../../../runtime';
 import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
-  CreateUsageItemWriteSchema,
+  CreateUsageItemBatchWriteSchema,
   IncrementUsageItemWriteSchema,
   UsageItemDomainReadSchema,
   UsageItemTrainingKeyReadSchema,
@@ -51,6 +52,8 @@ const USAGE_ITEM_SELECT_COLUMNS = [
   'pages',
   'count',
   'model_id',
+  'related_object_type',
+  'related_object_id',
   'model'
 ] as const;
 
@@ -87,7 +90,7 @@ const buildInsertRowFromIncrement = (
   const usedCacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokensDelta);
   const usedCacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokensDelta);
   return {
-    _id: createEntityId(),
+    _id: parsed.summaryId ?? createEntityId(),
     team_id: parsed.teamId,
     usage_id: parsed.usageId,
     name: sqlOceanBaseUtf8Bin(parsed.upsertName!),
@@ -96,14 +99,16 @@ const buildInsertRowFromIncrement = (
     time: parsed.occurredAt ?? sql<Date>`UTC_TIMESTAMP(3)`,
     input_tokens: parsed.inputTokensDelta ?? null,
     output_tokens: parsed.outputTokensDelta ?? null,
-    total_tokens: null,
+    related_object_type: parsed.relatedObjectType ?? null,
+    related_object_id: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectId),
+    total_tokens: parsed.totalTokensDelta ?? null,
     cache_read_tokens: usedCacheReadTokens ?? null,
     cache_creation_tokens: usedCacheCreationTokens ?? null,
-    chars_length: parsed.charsLengthDelta ? parsed.charsLengthDelta : null,
-    duration: parsed.durationDelta ? parsed.durationDelta : null,
-    pages: parsed.pagesDelta ? parsed.pagesDelta : null,
-    count: parsed.countDelta ? parsed.countDelta : null,
-    model_id: sqlOceanBaseNullableUtf8Bin(parsed.modelId ?? null),
+    chars_length: parsed.charsLengthDelta ?? null,
+    duration: parsed.durationDelta ?? null,
+    pages: parsed.pagesDelta ?? null,
+    count: parsed.countDelta ?? null,
+    model_id: sqlOceanBaseNullableUtf8Bin(parsed.modelId ?? parsed.summaryModelId ?? null),
     model: null
   };
 };
@@ -144,6 +149,8 @@ export class OceanBaseUsageItemRepository
       pages: toNullableNumber(row.pages),
       count: toNullableNumber(row.count),
       modelId: row.model_id,
+      relatedObjectType: row.related_object_type,
+      relatedObjectId: row.related_object_id,
       model: row.model
     };
   }
@@ -156,9 +163,22 @@ export class OceanBaseUsageItemRepository
     const usedCacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokensDelta);
     const hasEntityModelId = parsed.modelId !== undefined && isValidEntityId(parsed.modelId);
 
+    // 首次不同模型即进入多模型状态。判定同时兼容 SQL 使用原值或从左到右求值。
+    const mixed =
+      parsed.summaryModelId !== undefined
+        ? sql`(model_id IS NOT NULL AND CAST(model_id AS BINARY) <> ${sqlOceanBaseBinary(parsed.summaryModelId)})`
+        : undefined;
     let updateQuery = executor
       .updateTable(UsageItemTableName)
       .set({
+        ...(mixed
+          ? {
+              model: sql<string | null>`CASE WHEN ${mixed} THEN NULL ELSE model END`,
+              model_id: sql<
+                string | null
+              >`CASE WHEN ${mixed} THEN ${sqlOceanBaseUtf8Bin(MULTIPLE_USAGE_MODELS)} ELSE ${sqlOceanBaseNullableUtf8Bin(parsed.summaryModelId)} END`
+            }
+          : {}),
         amount: sql`COALESCE(${sql.ref('amount')}, 0) + ${parsed.amountDelta}`,
         ...(parsed.upsertName !== undefined
           ? {
@@ -169,6 +189,9 @@ export class OceanBaseUsageItemRepository
                   ? sql`COALESCE(${sql.ref('time')}, ${parsed.occurredAt})`
                   : sql`COALESCE(${sql.ref('time')}, UTC_TIMESTAMP(3))`
             }
+          : {}),
+        ...(parsed.totalTokensDelta !== undefined
+          ? { total_tokens: sql`COALESCE(total_tokens,0) + ${parsed.totalTokensDelta}` }
           : {}),
         ...(parsed.inputTokensDelta !== undefined
           ? {
@@ -190,18 +213,18 @@ export class OceanBaseUsageItemRepository
               cache_creation_tokens: sql`COALESCE(${sql.ref('cache_creation_tokens')}, 0) + ${usedCacheCreationTokens}`
             }
           : {}),
-        ...(parsed.charsLengthDelta
+        ...(parsed.charsLengthDelta !== undefined
           ? {
               chars_length: sql`COALESCE(${sql.ref('chars_length')}, 0) + ${parsed.charsLengthDelta}`
             }
           : {}),
-        ...(parsed.durationDelta
+        ...(parsed.durationDelta !== undefined
           ? { duration: sql`COALESCE(${sql.ref('duration')}, 0) + ${parsed.durationDelta}` }
           : {}),
-        ...(parsed.pagesDelta
+        ...(parsed.pagesDelta !== undefined
           ? { pages: sql`COALESCE(${sql.ref('pages')}, 0) + ${parsed.pagesDelta}` }
           : {}),
-        ...(parsed.countDelta
+        ...(parsed.countDelta !== undefined
           ? { count: sql`COALESCE(${sql.ref('count')}, 0) + ${parsed.countDelta}` }
           : {})
       })
@@ -210,6 +233,11 @@ export class OceanBaseUsageItemRepository
       .where('item_type', '=', parsed.itemType)
       .where(notExpiredUsageItemPredicate());
 
+    if (parsed.summaryId) updateQuery = updateQuery.where('_id', '=', parsed.summaryId);
+    if (parsed.relatedObjectType && parsed.relatedObjectId)
+      updateQuery = updateQuery
+        .where('related_object_type', '=', parsed.relatedObjectType)
+        .where(sqlBinaryEq('related_object_id', parsed.relatedObjectId));
     if (parsed.modelId !== undefined) {
       const targetModelId = parsed.modelId;
       // 24-hex ID 保留大小写不敏感匹配，同时用原始字节比较阻止 utf8mb4_bin 的 PAD SPACE 忽略尾空格。
@@ -250,16 +278,18 @@ export class OceanBaseUsageItemRepository
         }
         const now = new Date();
         return items.map((item) => {
-          const parsed = CreateUsageItemWriteSchema.parse(item);
+          const parsed = CreateUsageItemBatchWriteSchema.parse(item);
           const cacheReadTokens = getUsedCacheTokens(parsed.cacheReadTokens);
           const cacheCreationTokens = getUsedCacheTokens(parsed.cacheCreationTokens);
 
           return {
             _id: parsed._id ?? createEntityId(),
-            team_id: parsed.teamId,
+            team_id: parsed.teamId ?? null,
+            related_object_type: parsed.relatedObjectType ?? null,
+            related_object_id: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectId),
             usage_id: parsed.usageId,
             name: sqlOceanBaseUtf8Bin(parsed.name),
-            amount: parsed.amount,
+            amount: parsed.amount ?? null,
             item_type: parsed.itemType ?? null,
             time: parsed.time ?? now,
             input_tokens: parsed.inputTokens ?? null,
@@ -386,7 +416,7 @@ export class OceanBaseUsageItemRepository
       seenScopes.add(scopeKey);
     }
 
-    if (hasScopeOverlap || parsedItems.length <= 20) {
+    if (hasScopeOverlap || parsedItems.length <= 20 || parsedItems.some((item) => item.summaryId)) {
       let count = 0;
       for (const parsed of parsedItems) {
         count += await this.executeIncrementOrUpsert(executor, parsed);

@@ -24,6 +24,7 @@ import {
   sqlBitmaskHasAny,
   sqlBitmaskHasNone,
   sqlCaseInsensitiveContains,
+  sqlBinaryEq,
   sqlOceanBaseUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
@@ -32,7 +33,7 @@ import type { DbReadOptions, DbWriteOptions } from '../../../types';
 import {
   BulkIncrementUsagePointsWriteSchema,
   ClaimTrainingUsageWriteSchema,
-  CreateUsageWriteSchema,
+  CreateTeamUsageWriteSchema,
   DEFAULT_USAGE_EXPORT_BATCH_LIMIT,
   DEFAULT_USAGE_PAGE_LIMIT,
   IncrementUsagePointsWriteSchema,
@@ -47,7 +48,9 @@ import {
   UsageTimezoneSchema,
   type BulkIncrementUsagePointsWriteInput,
   type ClaimTrainingUsageWriteInput,
-  type CreateUsageWriteInput,
+  type CreateTeamUsageWriteInput,
+  type CreateUsageBatchWriteInput,
+  CreateUsageBatchWriteSchema,
   type IncrementUsagePointsWriteInput,
   type UsageDashboardGranularity,
   type UsageDomainDTO,
@@ -73,6 +76,7 @@ const AggregateAdminCostArgsSchema = z.object({
 });
 
 type ResolvedTeamSqlFilter = {
+  categoryFilter?: UsageTeamQueryFilter['categoryFilter'];
   teamId: string;
   tmbIds?: string[];
   sources?: UsageSource[];
@@ -86,7 +90,7 @@ type ParsedTimezoneMode =
   | { kind: 'iana'; timezone: string };
 
 /** 领域视图显式投影列（排除未消费的 `created_at`、`training_collection_id`、`version`、`explicit_null_mask`）。 */
-const USAGE_DOMAIN_SELECT_COLUMNS = [
+const USAGE_HEADER_COLUMNS = [
   '_id',
   'team_id',
   'tmb_id',
@@ -97,8 +101,15 @@ const USAGE_DOMAIN_SELECT_COLUMNS = [
   'app_id',
   'skill_id',
   'dataset_id',
-  'list_json'
+  'usage_category',
+  'usage_scene',
+  'total_tokens',
+  'source_channel',
+  'related_object_type',
+  'related_object_id',
+  'related_object_name'
 ] as const;
+const USAGE_DOMAIN_SELECT_COLUMNS = [...USAGE_HEADER_COLUMNS, 'list_json'] as const;
 
 type UsageDomainSelectedRow = Pick<UsageOceanBaseRow, (typeof USAGE_DOMAIN_SELECT_COLUMNS)[number]>;
 
@@ -112,6 +123,13 @@ const splitTeamFilterByTmbBudget = (
   }
   const overheadParams =
     4 + // team_id, time>=, time<=, 可选 cursor
+    (filter.categoryFilter
+      ? 3 +
+        (filter.categoryFilter.excludedNames?.length ?? 0) +
+        (filter.categoryFilter.legacyNames?.length ?? 0) +
+        filter.categoryFilter.scenes.length +
+        filter.categoryFilter.legacySources.length
+      : 0) +
     (filter.sources?.length ?? 0) +
     (filter.appNameKeyword !== undefined ? 1 : 0) +
     extraBoundParams +
@@ -245,8 +263,15 @@ export class OceanBaseUsageRepository
   private mapDomainRow(row: UsageDomainSelectedRow) {
     return {
       _id: row._id,
+      relatedObjectType: row.related_object_type,
+      relatedObjectId: row.related_object_id,
+      relatedObjectName: row.related_object_name,
+      sourceChannel: row.source_channel,
       teamId: row.team_id,
       tmbId: row.tmb_id,
+      usageCategory: row.usage_category,
+      usageScene: row.usage_scene,
+      totalTokens: row.total_tokens,
       source: row.source,
       appName: row.app_name,
       totalPoints: row.total_points === null ? null : Number(row.total_points),
@@ -263,6 +288,7 @@ export class OceanBaseUsageRepository
     scope,
     dateStart,
     dateEnd,
+    categoryFilter,
     sources,
     projectName
   }: UsageTeamQueryFilter): ResolvedTeamSqlFilter | null {
@@ -308,6 +334,7 @@ export class OceanBaseUsageRepository
     return {
       teamId: normalizedTeamId,
       ...(tmbIds !== undefined ? { tmbIds } : {}),
+      categoryFilter,
       ...(uniqueSources !== undefined ? { sources: uniqueSources } : {}),
       dateStart: validDateStart,
       dateEnd: validDateEnd,
@@ -337,6 +364,49 @@ export class OceanBaseUsageRepository
           : q.where('tmb_id', 'in', filter.tmbIds);
     }
 
+    if (filter.categoryFilter) {
+      const {
+        category,
+        scenes,
+        sourceChannel,
+        legacySources,
+        legacyNames = [],
+        excludedNames = []
+      } = filter.categoryFilter;
+      q = q.where((eb) => {
+        const current = eb.and([
+          category ? eb('usage_category', '=', category) : eb('usage_category', 'is not', null),
+          ...(sourceChannel ? [eb('source_channel', '=', sourceChannel)] : []),
+          ...(scenes.length ? [eb('usage_scene', 'in', scenes)] : [])
+        ]);
+        const choices = [current];
+        if (legacyNames.length)
+          choices.push(
+            eb.and([
+              eb('usage_category', 'is', null),
+              eb('app_id', 'is', null),
+              eb('skill_id', 'is', null),
+              eb.or(legacyNames.map((name) => sqlBinaryEq('app_name', name)))
+            ])
+          );
+        if (legacySources.length) {
+          const conditions = [eb('usage_category', 'is', null), eb('source', 'in', legacySources)];
+          if (excludedNames.length)
+            conditions.push(
+              eb.or([
+                eb('app_id', 'is not', null),
+                eb('skill_id', 'is not', null),
+                eb('app_name', 'is', null),
+                eb.not(eb.or(excludedNames.map((name) => sqlBinaryEq('app_name', name))))
+              ])
+            );
+          if (category && legacySources.includes('fastgpt'))
+            conditions.push(eb.or([eb('source', '!=', 'fastgpt'), eb('app_id', 'is not', null)]));
+          choices.push(eb.and(conditions));
+        }
+        return eb.or(choices);
+      });
+    }
     if (filter.sources !== undefined) {
       q =
         filter.sources.length === 1
@@ -374,6 +444,9 @@ export class OceanBaseUsageRepository
     let query = executor
       .updateTable(UsageTableName)
       .set({
+        ...(parsed.totalTokensDelta !== undefined
+          ? { total_tokens: sql`COALESCE(total_tokens,0) + ${parsed.totalTokensDelta}` }
+          : {}),
         total_points: sql`COALESCE(${sql.ref('total_points')}, 0) + ${parsed.totalPointsDelta}`,
         ...(parsed.bumpVersion ? { version: sql`${sql.ref('version')} + 1` } : {}),
         ...(parsed.occurredAt !== undefined
@@ -505,24 +578,25 @@ export class OceanBaseUsageRepository
     );
   }
 
-  async create({
-    data,
-    tx
-  }: { data: CreateUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
-    const executor = this.db(tx);
-    const parsed = CreateUsageWriteSchema.parse(data);
-    const id = parsed._id ?? createEntityId();
-    const docTime = parsed.time ?? new Date();
-
-    const insertRow: InsertObject<UsageDatabase, typeof UsageTableName> = {
-      _id: id,
-      team_id: parsed.teamId,
-      tmb_id: parsed.tmbId,
-      source: parsed.source,
+  private buildRow(
+    parsed: z.infer<typeof CreateUsageBatchWriteSchema> & { _id: string; time: Date }
+  ): InsertObject<UsageDatabase, typeof UsageTableName> {
+    return {
+      _id: parsed._id,
+      team_id: parsed.teamId ?? null,
+      tmb_id: parsed.tmbId ?? null,
+      source: parsed.source ?? null,
       app_name: sqlOceanBaseUtf8Bin(parsed.appName),
-      total_points: parsed.totalPoints,
-      time: docTime,
-      created_at: docTime,
+      total_points: parsed.totalPoints ?? null,
+      usage_category: parsed.usageCategory ?? null,
+      usage_scene: parsed.usageScene ?? null,
+      source_channel: parsed.sourceChannel ?? null,
+      total_tokens: parsed.totalTokens ?? null,
+      related_object_type: parsed.relatedObjectType ?? null,
+      related_object_id: parsed.relatedObjectId ?? null,
+      related_object_name: parsed.relatedObjectName ?? null,
+      time: parsed.time,
+      created_at: parsed.time,
       app_id: parsed.appId ?? null,
       skill_id: parsed.skillId ?? null,
       dataset_id: parsed.datasetId ?? null,
@@ -531,29 +605,30 @@ export class OceanBaseUsageRepository
       version: 0,
       explicit_null_mask: 0
     };
+  }
+
+  async create({
+    data,
+    tx
+  }: { data: CreateTeamUsageWriteInput } & DbWriteOptions): Promise<UsageDomainDTO> {
+    const executor = this.db(tx);
+    const parsed = CreateTeamUsageWriteSchema.parse(data);
+    const id = parsed._id ?? createEntityId();
+    const docTime = parsed.time ?? new Date();
+
+    const insertRow = this.buildRow({ ...parsed, _id: id, time: docTime });
 
     await this.withUniqueConflict(() =>
       executor.insertInto(UsageTableName).values(insertRow).executeTakeFirst()
     );
 
-    return this.parseRow({
-      _id: id,
-      teamId: parsed.teamId,
-      tmbId: parsed.tmbId,
-      source: parsed.source,
-      appName: parsed.appName,
-      totalPoints: parsed.totalPoints,
-      time: docTime,
-      appId: parsed.appId,
-      skillId: parsed.skillId,
-      datasetId: parsed.datasetId
-    });
+    return this.parseRow({ ...parsed, _id: id, time: docTime });
   }
 
   async createMany({
     items,
     tx
-  }: { items: readonly CreateUsageWriteInput[] } & DbWriteOptions): Promise<string[]> {
+  }: { items: readonly CreateUsageBatchWriteInput[] } & DbWriteOptions): Promise<string[]> {
     let ids: string[] = [];
     // 由 insertChunked 首行绑定唯一执行器后再惰性校验构行，确保外方言 tx 优先拒绝且仅解析会话一次。
     await this.insertChunked({
@@ -565,27 +640,11 @@ export class OceanBaseUsageRepository
         const now = new Date();
         const builtRows: InsertObject<UsageDatabase, typeof UsageTableName>[] = items.map(
           (item) => {
-            const parsed = CreateUsageWriteSchema.parse(item);
+            const parsed = CreateUsageBatchWriteSchema.parse(item);
             const id = parsed._id ?? createEntityId();
             const docTime = parsed.time ?? now;
 
-            return {
-              _id: id,
-              team_id: parsed.teamId,
-              tmb_id: parsed.tmbId,
-              source: parsed.source,
-              app_name: sqlOceanBaseUtf8Bin(parsed.appName),
-              total_points: parsed.totalPoints,
-              time: docTime,
-              created_at: docTime,
-              app_id: parsed.appId ?? null,
-              skill_id: parsed.skillId ?? null,
-              dataset_id: parsed.datasetId ?? null,
-              training_collection_id: parsed.trainingCollectionId ?? null,
-              list_json: null,
-              version: 0,
-              explicit_null_mask: 0
-            };
+            return this.buildRow({ ...parsed, _id: id, time: docTime });
           }
         );
         ids = builtRows.map((row) => String(row._id));
@@ -689,11 +748,12 @@ export class OceanBaseUsageRepository
       return [];
     }
 
-    const allRows: Array<{ _id: string; team_id: string }> = [];
+    const allRows: Array<Pick<UsageOceanBaseRow, '_id' | 'team_id' | 'usage_category'>> = [];
     for (const chunk of this.chunkBatch(uniqueUsageIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       const rows = await executor
         .selectFrom(UsageTableName)
-        .select(['_id', 'team_id'])
+        .select(['_id', 'team_id', 'usage_category'])
+        .where('team_id', 'is not', null)
         .where('_id', 'in', chunk)
         .where(notExpiredUsagePredicate())
         .execute();
@@ -701,13 +761,53 @@ export class OceanBaseUsageRepository
     }
 
     const parsedOwners = this.parseList(
-      allRows.map((row) => ({ _id: row._id, teamId: row.team_id })),
+      allRows.map((row) => ({
+        _id: row._id,
+        teamId: row.team_id,
+        usageCategory: row.usage_category
+      })),
       UsageOwnerReadSchema
     );
     return parsedOwners.map((row) => ({
       teamId: row.teamId,
+      ...(row.usageCategory ? { usageCategory: row.usageCategory } : {}),
       usageId: row._id
     }));
+  }
+
+  async hasPlatformTitle({ usageId, tx, useReadReplica }: { usageId: string } & DbReadOptions) {
+    const opts = this.readDb({ tx, useReadReplica });
+    const id = this.tryNormalizeId(usageId);
+    if (!id) return false;
+    return !!(await opts
+      .selectFrom(UsageTableName)
+      .select('_id')
+      .where('_id', '=', id)
+      .where('team_id', 'is', null)
+      .where('usage_category', '=', 'platform')
+      .where('usage_scene', '=', 'chatTitle')
+      .where(notExpiredUsagePredicate())
+      .executeTakeFirst());
+  }
+
+  async findTeamUsage({
+    teamId,
+    usageId,
+    tx,
+    useReadReplica
+  }: { teamId: string; usageId: string } & DbReadOptions) {
+    const db = this.readDb({ tx, useReadReplica });
+    const team = this.tryNormalizeId(teamId),
+      id = this.tryNormalizeId(usageId);
+    if (!team || !id) return null;
+    const row = await db
+      .selectFrom(UsageTableName)
+      .select(USAGE_DOMAIN_SELECT_COLUMNS)
+      .where('_id', '=', id)
+      .where('team_id', '=', team)
+      .where(notExpiredUsagePredicate())
+      .executeTakeFirst();
+    return row ? this.parseRow(this.mapDomainRow(row)) : null;
   }
 
   async findTeamPage({
@@ -715,13 +815,16 @@ export class OceanBaseUsageRepository
     scope,
     dateStart,
     dateEnd,
+    categoryFilter,
     sources,
     projectName,
+    summaryOnly,
     offset,
     limit,
     tx,
     useReadReplica
   }: UsageTeamQueryFilter & {
+    summaryOnly?: boolean;
     offset?: number;
     limit?: number;
   } & DbReadOptions): Promise<{ total: number; list: UsageDomainDTO[] }> {
@@ -731,6 +834,7 @@ export class OceanBaseUsageRepository
       scope,
       dateStart,
       dateEnd,
+      categoryFilter,
       sources,
       projectName
     });
@@ -748,7 +852,8 @@ export class OceanBaseUsageRepository
     const fetchMergedPageRows = async (): Promise<UsageDomainSelectedRow[]> => {
       if (filterChunks.length === 1) {
         return this.applyTeamWhere(executor.selectFrom(UsageTableName), filterChunks[0]!)
-          .select(USAGE_DOMAIN_SELECT_COLUMNS)
+          .select(USAGE_HEADER_COLUMNS)
+          .select(summaryOnly ? sql<null>`NULL`.as('list_json') : 'list_json')
           .orderBy('_id', 'desc')
           .limit(safeLimit)
           .offset(safeOffset)
@@ -773,7 +878,8 @@ export class OceanBaseUsageRepository
           state.filter,
           state.cursor
         )
-          .select(USAGE_DOMAIN_SELECT_COLUMNS)
+          .select(USAGE_HEADER_COLUMNS)
+          .select(summaryOnly ? sql<null>`NULL`.as('list_json') : 'list_json')
           .orderBy('_id', 'desc')
           .limit(batchSize)
           .execute();
@@ -859,6 +965,7 @@ export class OceanBaseUsageRepository
     scope,
     dateStart,
     dateEnd,
+    categoryFilter,
     sources,
     projectName,
     cursor,
@@ -876,6 +983,7 @@ export class OceanBaseUsageRepository
       scope,
       dateStart,
       dateEnd,
+      categoryFilter,
       sources,
       projectName
     });
@@ -891,7 +999,24 @@ export class OceanBaseUsageRepository
     const filterChunks = splitTeamFilterByTmbBudget(filter, 1);
     const fetchChunk = (chunkFilter: ResolvedTeamSqlFilter) =>
       this.applyTeamWhere(executor.selectFrom(UsageTableName), chunkFilter, validCursor)
-        .select(['_id', 'tmb_id', 'source', 'app_name', 'time', 'total_points'])
+        .select([
+          '_id',
+          'tmb_id',
+          'source',
+          'app_name',
+          'time',
+          'total_points',
+          'total_tokens',
+          'usage_category',
+          'usage_scene',
+          'source_channel',
+          'related_object_type',
+          'related_object_name',
+          'related_object_id',
+          'app_id',
+          'dataset_id',
+          'skill_id'
+        ])
         .orderBy('_id', 'desc')
         .limit(safeLimit + 1)
         .execute();
@@ -916,6 +1041,16 @@ export class OceanBaseUsageRepository
       pageRows.map((row) => ({
         _id: row._id,
         tmbId: row.tmb_id,
+        usageCategory: row.usage_category,
+        usageScene: row.usage_scene,
+        sourceChannel: row.source_channel,
+        relatedObjectType: row.related_object_type,
+        relatedObjectId: row.related_object_id,
+        relatedObjectName: row.related_object_name,
+        appId: row.app_id,
+        skillId: row.skill_id,
+        datasetId: row.dataset_id,
+        totalTokens: row.total_tokens,
         source: row.source,
         appName: row.app_name,
         time: row.time,
@@ -935,6 +1070,7 @@ export class OceanBaseUsageRepository
     scope,
     dateStart,
     dateEnd,
+    categoryFilter,
     sources,
     projectName,
     timezone,
@@ -952,6 +1088,7 @@ export class OceanBaseUsageRepository
       scope,
       dateStart,
       dateEnd,
+      categoryFilter,
       sources,
       projectName
     });
@@ -1026,7 +1163,10 @@ export class OceanBaseUsageRepository
     return this.aggregatePointsByBucket({
       executor,
       applyWhere: (query) => {
-        let q = query.where('time', '>=', parsedArgs.startTime).where(notExpiredUsagePredicate());
+        let q = query
+          .where('team_id', 'is not', null)
+          .where('time', '>=', parsedArgs.startTime)
+          .where(notExpiredUsagePredicate());
         if (uniqueSources !== undefined) {
           q =
             uniqueSources.length === 1
