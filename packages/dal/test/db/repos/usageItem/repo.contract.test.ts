@@ -1778,6 +1778,50 @@ describe('UsageItemRepository contract suite', () => {
             scans: [{ table: UsageItemTableName, index: 'fg_usage_items_usage_id' }]
           });
 
+          const summaryId = createEntityId();
+          const target = {
+            teamId,
+            usageId: createEntityId(),
+            itemType: UsageItemTypeEnum.toolCall,
+            relatedObjectType: 'tool',
+            relatedObjectId: 'ref\\tool'
+          } as const;
+          await repo.createMany({
+            items: [{ ...target, _id: summaryId, name: 'Tool', amount: 0, modelId: 'first' }]
+          });
+          const delta = {
+            ...target,
+            summaryId,
+            summaryModelId: 'next',
+            amountDelta: 1,
+            totalTokensDelta: 7,
+            upsertName: 'Tool'
+          };
+          const captured = await captureRolledBackTx(async (tx) => {
+            await repo.incrementOne({ data: delta, tx });
+          });
+          await explainUsageItem(
+            captured,
+            [
+              {
+                sqlPrefix: 'update',
+                label: 'usageItem.summary',
+                scans: [{ table: UsageItemTableName, index: 'PRIMARY' }]
+              }
+            ],
+            'usageItem.summary'
+          );
+          expect(await repo.bulkIncrement({ items: [delta] })).toBe(1);
+          expect(await repo.listByUsageIds({ teamId, usageIds: [target.usageId] })).toMatchObject([
+            {
+              _id: summaryId,
+              modelId: '__multiple__',
+              amount: 1,
+              totalTokens: 7,
+              relatedObjectId: target.relatedObjectId
+            }
+          ]);
+
           await explainUsageItem(
             await captureNonTx(() => repo.listByUsageIds({ teamId, usageIds: [usageId] })),
             [usageItemUsageIndexRule('select', 'usageItem.listByUsageIds')],

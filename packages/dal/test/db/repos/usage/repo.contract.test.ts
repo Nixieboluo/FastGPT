@@ -2245,9 +2245,20 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     } else {
       const obDb = getOceanBaseDb();
       const otherTeamId = createEntityId();
+      const platformTitleId = createEntityId();
       const olderNoiseTime = buildRecentDate(20);
       await repo.createMany({
         items: [
+          {
+            _id: platformTitleId,
+            time: insideTime,
+            usageCategory: 'platform',
+            usageScene: 'chatTitle',
+            relatedObjectType: 'platform',
+            sourceChannel: 'internal',
+            totalTokens: 5,
+            totalPoints: 0
+          },
           ...Array.from({ length: 20 }, () => ({
             teamId: otherTeamId,
             tmbId: createEntityId(),
@@ -2297,7 +2308,9 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
         label: 'usage.findTeamUsage'
       });
       await assertOceanBaseExplainEntries({
-        captured: await captureNonTx(() => repo.hasPlatformTitle({ usageId: id1.toHexString() })),
+        captured: await captureNonTx(async () => {
+          expect(await repo.hasPlatformTitle({ usageId: platformTitleId })).toBe(true);
+        }),
         explainQueries,
         rules: usageExplainRules('select', 'PRIMARY', 'usage.hasPlatformTitle'),
         label: 'usage.hasPlatformTitle'
@@ -3517,6 +3530,8 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
     const repo = injectRepo(UsageRepoToken);
     const teamId = createEntityId();
     const tmbId = createEntityId();
+    const relatedObjectId = 'tool\\path';
+    const relatedObjectName = '研发\\测试';
     const recentTime = new Date(Date.now() - 60_000);
     const dateStart = new Date(recentTime.getTime() - 60_000);
     const dateEnd = new Date(recentTime.getTime() + 60_000);
@@ -3529,6 +3544,12 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
             await repo.create({
               data: {
                 teamId,
+                usageCategory: 'debug',
+                usageScene: 'tool',
+                sourceChannel: 'web',
+                relatedObjectType: 'tool',
+                relatedObjectId,
+                relatedObjectName,
                 tmbId,
                 source: UsageSourceEnum.fastgpt,
                 appName: 'App\\1',
@@ -3560,6 +3581,7 @@ describe.each(backends)('UsageRepository contract ($name)', (backend) => {
               tx
             });
             expect(matched.total).toBe(1);
+            expect(matched.list[0]).toMatchObject({ relatedObjectId, relatedObjectName });
             expect(matched.list.map((r) => r.appName)).toEqual(['App\\1']);
 
             const rawAll = await repo.findTeamPage({

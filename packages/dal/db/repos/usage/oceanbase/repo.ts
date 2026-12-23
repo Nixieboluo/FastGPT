@@ -25,7 +25,8 @@ import {
   sqlBitmaskHasNone,
   sqlCaseInsensitiveContains,
   sqlBinaryEq,
-  sqlOceanBaseUtf8Bin
+  sqlOceanBaseUtf8Bin,
+  sqlOceanBaseNullableUtf8Bin
 } from '../../../oceanbase/base';
 import { clampQueryLimit, clampQueryOffset, PersistedDateSchema } from '../../../parse';
 import type { DbRuntime } from '../../../runtime';
@@ -593,8 +594,8 @@ export class OceanBaseUsageRepository
       source_channel: parsed.sourceChannel ?? null,
       total_tokens: parsed.totalTokens ?? null,
       related_object_type: parsed.relatedObjectType ?? null,
-      related_object_id: parsed.relatedObjectId ?? null,
-      related_object_name: parsed.relatedObjectName ?? null,
+      related_object_id: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectId),
+      related_object_name: sqlOceanBaseNullableUtf8Bin(parsed.relatedObjectName),
       time: parsed.time,
       created_at: parsed.time,
       app_id: parsed.appId ?? null,
