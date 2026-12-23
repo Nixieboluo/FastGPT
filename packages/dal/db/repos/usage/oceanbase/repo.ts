@@ -749,11 +749,13 @@ export class OceanBaseUsageRepository
       return [];
     }
 
-    const allRows: Array<Pick<UsageOceanBaseRow, '_id' | 'team_id' | 'usage_category'>> = [];
+    const allRows: Array<
+      Pick<UsageOceanBaseRow, '_id' | 'team_id' | 'usage_category' | 'usage_scene'>
+    > = [];
     for (const chunk of this.chunkBatch(uniqueUsageIds, DEFAULT_OCEANBASE_INSERT_CHUNK_SIZE)) {
       const rows = await executor
         .selectFrom(UsageTableName)
-        .select(['_id', 'team_id', 'usage_category'])
+        .select(['_id', 'team_id', 'usage_category', 'usage_scene'])
         .where('team_id', 'is not', null)
         .where('_id', 'in', chunk)
         .where(notExpiredUsagePredicate())
@@ -765,13 +767,15 @@ export class OceanBaseUsageRepository
       allRows.map((row) => ({
         _id: row._id,
         teamId: row.team_id,
-        usageCategory: row.usage_category
+        usageCategory: row.usage_category,
+        usageScene: row.usage_scene
       })),
       UsageOwnerReadSchema
     );
     return parsedOwners.map((row) => ({
       teamId: row.teamId,
       ...(row.usageCategory ? { usageCategory: row.usageCategory } : {}),
+      ...(row.usageScene ? { usageScene: row.usageScene } : {}),
       usageId: row._id
     }));
   }
