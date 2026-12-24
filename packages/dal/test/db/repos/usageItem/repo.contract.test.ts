@@ -379,105 +379,94 @@ describe('UsageItemRepository contract suite', () => {
         await backend.teardown();
       }, 60_000);
 
-      it.runIf(backend.name === 'mongo')(
-        'merges per-sample model identities into one stable evaluation row',
-        async () => {
-          const repo = injectRepo(UsageItemRepoToken);
-          const key = {
-            teamId: createEntityId(),
-            usageId: createEntityId(),
-            itemType: UsageItemTypeEnum.evaluation_generateAnswer
-          };
-          await repo.createMany({ items: [{ ...key, name: 'generate', amount: 0 }] });
-          const read = () => repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
-          const delta = { ...key, amountDelta: 1, totalTokensDelta: 5 };
-          await repo.incrementOne({ data: { ...delta, summaryModelId: 'model-a' } });
-          expect(await read()).toMatchObject([{ modelId: 'model-a', totalTokens: 5 }]);
-          await repo.bulkIncrement({
-            items: [
-              { ...delta, summaryModelId: 'model-b' },
-              { ...delta, summaryModelId: 'model-a' }
-            ]
-          });
-          const rows = await read();
-          expect(rows).toMatchObject([{ amount: 3, totalTokens: 15, modelId: '__multiple__' }]);
-        }
-      );
+      it('merges per-sample model identities into one stable evaluation row', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const key = {
+          teamId: createEntityId(),
+          usageId: createEntityId(),
+          itemType: UsageItemTypeEnum.evaluation_generateAnswer
+        };
+        await repo.createMany({ items: [{ ...key, name: 'generate', amount: 0 }] });
+        const read = () => repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
+        const delta = { ...key, amountDelta: 1, totalTokensDelta: 5 };
+        await repo.incrementOne({ data: { ...delta, summaryModelId: 'model-a' } });
+        expect(await read()).toMatchObject([{ modelId: 'model-a', totalTokens: 5 }]);
+        await repo.bulkIncrement({
+          items: [
+            { ...delta, summaryModelId: 'model-b' },
+            { ...delta, summaryModelId: 'model-a' }
+          ]
+        });
+        const rows = await read();
+        expect(rows).toMatchObject([{ amount: 3, totalTokens: 15, modelId: '__multiple__' }]);
+      });
 
-      it.runIf(backend.name === 'mongo')(
-        'isolates attempts by summary ID and retains a mixed model after a late callback',
-        async () => {
-          const repo = injectRepo(UsageItemRepoToken);
-          const key = {
-            teamId: createEntityId(),
-            usageId: createEntityId(),
-            itemType: UsageItemTypeEnum.workflowSummary,
-            amountDelta: 1,
-            totalTokensDelta: 3,
-            upsertName: 'loop'
-          };
-          const id = createEntityId();
-          for (const [summaryId, summaryModelId] of [
-            [id, 'A'],
-            [createEntityId(), 'A'],
-            [id, 'B'],
-            [id, 'A']
-          ] as const) {
-            await repo.incrementOne({ data: { ...key, summaryId, summaryModelId } });
-          }
-          const rows = await repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
-          expect(rows).toHaveLength(2);
-          expect(rows).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ amount: 3, totalTokens: 9, modelId: '__multiple__' }),
-              expect.objectContaining({ amount: 1, totalTokens: 3, modelId: 'A' })
-            ])
-          );
+      it('isolates attempts by summary ID and retains a mixed model after a late callback', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const key = {
+          teamId: createEntityId(),
+          usageId: createEntityId(),
+          itemType: UsageItemTypeEnum.workflowSummary,
+          amountDelta: 1,
+          totalTokensDelta: 3,
+          upsertName: 'loop'
+        };
+        const id = createEntityId();
+        for (const [summaryId, summaryModelId] of [
+          [id, 'A'],
+          [createEntityId(), 'A'],
+          [id, 'B'],
+          [id, 'A']
+        ] as const) {
+          await repo.incrementOne({ data: { ...key, summaryId, summaryModelId } });
         }
-      );
+        const rows = await repo.listByUsageIds({ teamId: key.teamId, usageIds: [key.usageId] });
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ amount: 3, totalTokens: 9, modelId: '__multiple__' }),
+            expect.objectContaining({ amount: 1, totalTokens: 3, modelId: 'A' })
+          ])
+        );
+      });
 
-      it.runIf(backend.name === 'mongo')(
-        'round-trips metered targets and excludes platform rows from team lookups',
-        async () => {
-          const repo = injectRepo(UsageItemRepoToken);
-          const teamId = createEntityId(),
-            usageId = createEntityId(),
-            datasetId = createEntityId(),
-            platform = createEntityId();
-          await repo.createMany({
-            items: [
-              {
-                teamId,
-                usageId,
-                name: 'search',
-                amount: 0,
-                itemType: UsageItemTypeEnum.embedding,
-                modelId: 'vector',
-                relatedObjectType: 'dataset',
-                relatedObjectId: datasetId,
-                inputTokens: 0
-              },
-              {
-                _id: platform,
-                usageId: platform,
-                name: 'title',
-                amount: 0,
-                itemType: UsageItemTypeEnum.chatTitle,
-                modelId: 'llm',
-                totalTokens: 3
-              }
-            ]
-          });
-          expect(
-            await repo.listByUsageIds({ teamId, usageIds: [usageId, platform] })
-          ).toMatchObject([
-            { usageId, relatedObjectType: 'dataset', relatedObjectId: datasetId, inputTokens: 0 }
-          ]);
-          expect(
-            await repo.listByUsageIds({ teamId: createEntityId(), usageIds: [usageId, platform] })
-          ).toEqual([]);
-        }
-      );
+      it('round-trips metered targets and excludes platform rows from team lookups', async () => {
+        const repo = injectRepo(UsageItemRepoToken);
+        const teamId = createEntityId(),
+          usageId = createEntityId(),
+          datasetId = createEntityId(),
+          platform = createEntityId();
+        await repo.createMany({
+          items: [
+            {
+              teamId,
+              usageId,
+              name: 'search',
+              amount: 0,
+              itemType: UsageItemTypeEnum.embedding,
+              modelId: 'vector',
+              relatedObjectType: 'dataset',
+              relatedObjectId: datasetId,
+              inputTokens: 0
+            },
+            {
+              _id: platform,
+              usageId: platform,
+              name: 'title',
+              amount: 0,
+              itemType: UsageItemTypeEnum.chatTitle,
+              modelId: 'llm',
+              totalTokens: 3
+            }
+          ]
+        });
+        expect(await repo.listByUsageIds({ teamId, usageIds: [usageId, platform] })).toMatchObject([
+          { usageId, relatedObjectType: 'dataset', relatedObjectId: datasetId, inputTokens: 0 }
+        ]);
+        expect(
+          await repo.listByUsageIds({ teamId: createEntityId(), usageIds: [usageId, platform] })
+        ).toEqual([]);
+      });
 
       it('isolates teams/usages, persists explicit zeros including cache tokens, and handles >500 chunking', async () => {
         const repo = injectRepo(UsageItemRepoToken);
@@ -865,8 +854,7 @@ describe('UsageItemRepository contract suite', () => {
         const [legacyUpdated] = await repo.listByUsageIds({ teamId, usageIds: [usageId] });
         expect(legacyUpdated).toMatchObject({ amount: 4, inputTokens: 100 });
         expect(legacyUpdated).toHaveProperty('cacheReadTokens', 0);
-        if (backend.name === 'mongo') expect(legacyUpdated).toHaveProperty('charsLength', 0);
-        else expect(legacyUpdated).not.toHaveProperty('charsLength');
+        expect(legacyUpdated).toHaveProperty('charsLength', 0);
 
         // 3. Upsert with $literal name guard + server $$NOW time + subsequent increment preserves name
         await repo.incrementOne({
@@ -902,7 +890,7 @@ describe('UsageItemRepository contract suite', () => {
           name: '$teamId',
           modelId,
           amount: 5,
-          ...(backend.name === 'mongo' ? { totalTokens: 75 } : {}),
+          totalTokens: 75,
           inputTokens: 50,
           cacheReadTokens: 10
         });
@@ -1789,6 +1777,50 @@ describe('UsageItemRepository contract suite', () => {
             label,
             scans: [{ table: UsageItemTableName, index: 'fg_usage_items_usage_id' }]
           });
+
+          const summaryId = createEntityId();
+          const target = {
+            teamId,
+            usageId: createEntityId(),
+            itemType: UsageItemTypeEnum.toolCall,
+            relatedObjectType: 'tool',
+            relatedObjectId: 'ref\\tool'
+          } as const;
+          await repo.createMany({
+            items: [{ ...target, _id: summaryId, name: 'Tool', amount: 0, modelId: 'first' }]
+          });
+          const delta = {
+            ...target,
+            summaryId,
+            summaryModelId: 'next',
+            amountDelta: 1,
+            totalTokensDelta: 7,
+            upsertName: 'Tool'
+          };
+          const captured = await captureRolledBackTx(async (tx) => {
+            await repo.incrementOne({ data: delta, tx });
+          });
+          await explainUsageItem(
+            captured,
+            [
+              {
+                sqlPrefix: 'update',
+                label: 'usageItem.summary',
+                scans: [{ table: UsageItemTableName, index: 'PRIMARY' }]
+              }
+            ],
+            'usageItem.summary'
+          );
+          expect(await repo.bulkIncrement({ items: [delta] })).toBe(1);
+          expect(await repo.listByUsageIds({ teamId, usageIds: [target.usageId] })).toMatchObject([
+            {
+              _id: summaryId,
+              modelId: '__multiple__',
+              amount: 1,
+              totalTokens: 7,
+              relatedObjectId: target.relatedObjectId
+            }
+          ]);
 
           await explainUsageItem(
             await captureNonTx(() => repo.listByUsageIds({ teamId, usageIds: [usageId] })),
